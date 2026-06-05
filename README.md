@@ -101,7 +101,3 @@ ollama pull mxbai-embed-large
 # Run the Streamlit app
 streamlit run app.py
 ```
-
-## License
-
-MIT
