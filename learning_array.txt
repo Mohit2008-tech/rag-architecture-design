@@ -1,0 +1,500 @@
+C++ Arrays
+ 
+Advanced Reference for AI Model Augmentation
+ 
+C++11 / C++14 / C++17 / C++20 / C++23
+ 
+# 1. Memory Layout & Internal Representation
+ 
+## 1.1 Stack vs Heap Allocation
+ 
+C-style arrays declared locally are stack-allocated. Their lifetime is tied to the enclosing scope. std::array<T,N> behaves identically but adds value semantics and iterator support.
+ 
+int a[5];               // Stack — lives until scope ends
+ 
+int* b = new int[5];    // Heap — manual delete[] required
+ 
+auto c = std::make_unique<int[]>(5);  // Heap — RAII managed
+ 
+⚠ Exceeding the stack size (typically 1–8 MB) causes a silent stack overflow. Never declare large C-style arrays on the stack.
+ 
+## 1.2 Contiguous Memory Guarantee
+ 
+Both T[] and std::array<T,N> guarantee contiguous memory. This is a formal requirement of the C++ standard (since C++11, [array.overview]).
+ 
+This means pointer arithmetic is always valid: &a[i] == &a[0] + i for all valid i.
+ 
+int a[4] = {10,20,30,40};
+ 
+int* p = a;
+ 
+(p+2) == a[2];  // Always true — guaranteed by standard
+ 
+✓ Contiguity is what makes arrays cache-friendly. Traversing sequentially maximises spatial locality and hardware prefetching.
+ 
+## 1.3 Multi-dimensional Array Memory Order
+ 
+C++ stores multi-dimensional arrays in row-major order. The last index varies fastest.
+ 
+int m[3][4];  // m[0][0], m[0][1], ..., m[0][3], m[1][0], ...
+ 
+This has critical performance implications: iterating over columns (outer loop on j) causes a cache miss every step for large arrays.
+ 
+| Access Pattern | Cache Behaviour | Relative Speed |
+| --- | --- | --- |
+| for(i) for(j) a[i][j] | Sequential — cache hot | Fast (row-major) |
+| for(j) for(i) a[i][j] | Stride-N — cache cold | Slow (column-major) |
+ 
+## 1.4 Sizeof Rules
+ 
+sizeof(array) returns the total byte size of the array object — NOT a pointer. This is one of the most common beginner traps.
+ 
+int a[10];
+ 
+sizeof(a)       == 40   // 10 * sizeof(int)
+ 
+sizeof(a[0])    == 4    // sizeof(int)
+ 
+sizeof(a)/sizeof(a[0]) == 10  // classic element count idiom
+ 
+void f(int arr[]) {
+ 
+    sizeof(arr); // == sizeof(int*) — array DECAYS to pointer!
+ 
+}
+ 
+⚠ sizeof on a function parameter declared as T arr[] gives the pointer size, not the array size. Use templates or std::span to preserve size information.
+ 
+# 2. Array Decay — The Most Dangerous Implicit Conversion
+ 
+## 2.1 What Is Array Decay?
+ 
+In most expression contexts, an array T[N] implicitly converts to a T* pointing to its first element. This is called decay. The array loses its size information permanently.
+ 
+int a[5] = {1,2,3,4,5};
+ 
+int* p = a;              // decay: a → &a[0]
+ 
+// p knows nothing about N=5
+ 
+## 2.2 Contexts Where Decay Does NOT Occur
+ 
+Array decay does NOT happen in the following three situations:
+ 
+- When used as the operand of sizeof
+ 
+- When used as the operand of & (addressof): &a gives int(*)[5], not int
+ 
+- When bound to a reference: int (&ref)[5] = a; preserves type and size
+ 
+## 2.3 Decay Through Function Parameters
+ 
+The following four function signatures are identical to the compiler — all receive int*:
+ 
+void f(int arr[10]);   // identical to f(int* arr)
+ 
+void f(int arr[]);     // identical to f(int* arr)
+ 
+void f(int* arr);      // explicit pointer
+ 
+// The [10] size annotation is completely ignored by the compiler
+ 
+⚠ To pass an array WITHOUT decay, use a reference-to-array: void f(int (&arr)[10]). The size becomes part of the type and is enforced at compile time.
+ 
+Best practice — use templates to deduce array size automatically:
+ 
+template<typename T, std::size_t N>
+ 
+void process(T (&arr)[N]) {
+ 
+    // N is deduced at compile time — no decay
+ 
+}
+ 
+# 3. Pointer Arithmetic — Defined Behaviour & UB Boundaries
+ 
+## 3.1 Legal Pointer Arithmetic
+ 
+Pointer arithmetic is only defined within an array (including one-past-the-end). Any pointer that leaves this range is undefined behaviour (UB) even if not dereferenced.
+ 
+int a[5];
+ 
+int* p = a;
+ 
+p + 0;   // OK — points to a[0]
+ 
+p + 4;   // OK — points to a[4]
+ 
+p + 5;   // OK — one-past-end (must not dereference)
+ 
+p + 6;   // UB — outside array + 1
+ 
+⚠ Forming a pointer past one-beyond-the-end is legal (for loop sentinels), but dereferencing it is always undefined behaviour.
+ 
+## 3.2 Pointer Difference
+ 
+Subtracting two pointers yields ptrdiff_t (a signed type). Both pointers must point into the same array or one-past-end.
+ 
+int a[8];
+ 
+int* p = &a[2];
+ 
+int* q = &a[6];
+ 
+ptrdiff_t d = q - p;  // d == 4
+ 
+ptrdiff_t is defined in <cstddef>. It is guaranteed to be wide enough to hold any valid pointer difference for the platform.
+ 
+## 3.3 Pointer vs Array Subscript — They Are Identical
+ 
+The C++ standard defines a[i] as exactly *(a+i). There is zero semantic difference. This means i[a] is also valid (though never write it).
+ 
+a[3]   ==   *(a+3)   ==   *(3+a)   ==   3[a]  // all identical
+ 
+⚠ The compiler produces the same machine code for a[i] and *(a+i). Prefer a[i] for readability.
+ 
+# 4. std::array — The Modern Fixed-Size Array
+ 
+## 4.1 Key Differences from C-style Arrays
+ 
+| Feature | C-style T[N] | std::array<T,N> |
+| --- | --- | --- |
+| Value semantics (copy/assign) | No — decays | Yes — full copy |
+| Size query | sizeof trick only | .size() — O(1) |
+| Bounds checking | None | .at() throws std::out_of_range |
+| Iterator support | Raw pointers only | begin/end/rbegin/rend |
+| Aggregate initialization | Yes | Yes |
+| Constexpr support | Limited | Full (C++17) |
+| Can be returned from function | No (decays) | Yes — by value |
+| Passing to template functions | Decays to pointer | Preserved as std::array |
+ 
+## 4.2 std::array Internals
+ 
+std::array<T,N> is a struct wrapping T _Elems[N]. It has zero overhead compared to a C-style array. Its size is exactly sizeof(T)*N.
+ 
+#include <array>
+ 
+std::array<int, 5> a = {1, 2, 3, 4, 5};
+ 
+a.size();        // 5
+ 
+a.at(10);        // throws std::out_of_range
+ 
+a[10];           // UB — no bounds check
+ 
+a.data();        // returns T* to underlying array
+ 
+a.fill(0);       // set all elements to 0
+ 
+## 4.3 Zero-Size Arrays
+ 
+std::array<T, 0> is valid. It has zero elements, .size()==0, and begin()==end(). It is non-empty as an object (its sizeof is implementation-defined but at least 1 byte). C-style int a[0] is a GCC extension and NOT standard C++.
+ 
+⚠ Declaring C-style int a[0] is a GNU extension. It is undefined behaviour in standard C++. Use std::array<T,0> instead.
+ 
+# 5. Variable-Length Arrays (VLAs) — Platform Trap
+ 
+## 5.1 VLAs Are NOT Standard C++
+ 
+VLAs (arrays whose size is a runtime variable) are part of C99 but were explicitly rejected from C++11, C++14, C++17, and C++20. GCC and Clang support them as an extension but emit warnings with -Wpedantic -std=c++17.
+ 
+int n = 10;
+ 
+int a[n];   // GCC/Clang extension — NOT standard C++
+ 
+            // MSVC rejects this completely
+ 
+⚠ VLAs are stack-allocated with runtime size. There is NO overflow check. A large n silently corrupts the stack. Use std::vector<T> for dynamic-size arrays on the heap.
+ 
+## 5.2 Safe Alternatives to VLAs
+ 
+// PREFERRED: heap allocation with automatic management
+ 
+std::vector<int> v(n);
+ 
+// C++14+: unique_ptr array
+ 
+auto a = std::make_unique<int[]>(n);
+ 
+// C++23: std::mdspan for multi-dimensional views
+ 
+#include <mdspan>
+ 
+std::vector<int> data(rows * cols);
+ 
+auto view = std::mdspan(data.data(), rows, cols);
+ 
+# 6. Constexpr Arrays — Compile-Time Computation
+ 
+## 6.1 Compile-Time Array Initialisation (C++17)
+ 
+std::array is fully constexpr in C++17+. Entire lookup tables can be computed at compile time with zero runtime overhead.
+ 
+// Computed entirely at compile time
+ 
+constexpr std::array<int, 5> squares = {1, 4, 9, 16, 25};
+ 
+// Generate with constexpr function (C++17)
+ 
+constexpr auto make_powers(int base) {
+ 
+    std::array<long long, 10> result{};
+ 
+    long long v = 1;
+ 
+    for (auto& x : result) { x = v; v *= base; }
+ 
+    return result;
+ 
+}
+ 
+constexpr auto powers_of_2 = make_powers(2);
+ 
+// powers_of_2[8] == 256 — resolved at compile time
+ 
+✓ Constexpr lookup tables cost zero cycles at runtime. The values are baked into the binary's read-only data segment.
+ 
+## 6.2 std::to_array — C++20
+ 
+std::to_array converts a C-style array to std::array with automatic type and size deduction. This avoids decay when using array literals.
+ 
+#include <array>
+ 
+// C++20
+ 
+auto a = std::to_array({1, 2, 3, 4, 5});  // std::array<int,5>
+ 
+auto b = std::to_array<double>({1, 2, 3}); // std::array<double,3>
+ 
+# 7. std::span — Non-Owning Array View (C++20)
+ 
+## 7.1 What Is std::span?
+ 
+std::span<T, Extent> is a lightweight, non-owning view over a contiguous sequence. It solves the fundamental problem of passing arrays without decay or copying. It stores only a pointer and a size (16 bytes on 64-bit).
+ 
+#include <span>
+ 
+void process(std::span<int> s) {
+ 
+    for (int x : s) { /* ... */ }
+ 
+    s.size();      // always available — no decay
+ 
+    s.subspan(1);  // view from index 1 to end
+ 
+    s.first(3);    // view of first 3 elements
+ 
+}
+ 
+int a[5] = {1,2,3,4,5};
+ 
+process(a);               // C-style array — no decay issues
+ 
+std::vector<int> v = {1,2,3};
+ 
+process(v);               // vector — same function
+ 
+std::array<int,4> sa{};
+ 
+process(sa);              // std::array — same function
+ 
+## 7.2 Static vs Dynamic Extent
+ 
+std::span<T> uses dynamic_extent (size stored at runtime). std::span<T, N> uses a compile-time fixed size — no runtime size field, even smaller.
+ 
+std::span<int>         // dynamic_extent: sizeof == 16 bytes
+ 
+std::span<int, 5>      // static extent:  sizeof == 8 bytes (pointer only)
+ 
+⚠ std::span does NOT own the data. If the underlying array is destroyed, using the span is undefined behaviour. Never return a span to a local array.
+ 
+# 8. Algorithm Integration & Range-Based Idioms
+ 
+## 8.1 <algorithm> With Arrays
+ 
+All <algorithm> functions work with raw arrays via pointer pairs (begin/end). std::array and std::span additionally expose .begin()/.end() member functions.
+ 
+#include <algorithm>
+ 
+#include <numeric>
+ 
+int a[5] = {5, 3, 1, 4, 2};
+ 
+std::sort(a, a+5);                   // pointer pair — C-array
+ 
+std::sort(std::begin(a), std::end(a)); // std::begin/end — safer
+ 
+auto it = std::find(a, a+5, 3);      // iterator to element 3
+ 
+std::accumulate(a, a+5, 0);           // sum == 15
+ 
+std::fill(a, a+5, 0);                 // zero all
+ 
+std::copy(a, a+5, b);                 // copy to b[]
+ 
+## 8.2 std::begin / std::end — Prefer Over Raw Pointers
+ 
+std::begin(arr) and std::end(arr) work on both C-style arrays (returning typed pointers) and standard containers (returning iterators). They are the recommended way to get range boundaries in generic code.
+ 
+int a[5];
+ 
+std::begin(a)   // == &a[0]     — type: int
+ 
+std::end(a)     // == &a[0]+5   — type: int
+ 
+std::size(a)    // == 5          — C++17, no decay
+ 
+std::data(a)    // == &a[0]      — C++17
+ 
+## 8.3 Range-Based For Loop
+ 
+Range-based for works on C-style arrays because the compiler generates begin/end pointer arithmetic. It does NOT work on decayed pointers — only on actual array types.
+ 
+int a[5] = {1,2,3,4,5};
+ 
+for (int x : a) { }          // OK — a is array type
+ 
+void f(int* p) {
+ 
+    for (int x : p) { }      // ERROR — pointer has no begin/end
+ 
+}
+ 
+# 9. Undefined Behaviour — Complete Taxonomy
+ 
+## 9.1 Out-of-Bounds Access
+ 
+Accessing a[i] where i < 0 or i >= N is undefined behaviour. The compiler may produce code that crashes, silently corrupts memory, or appears to work. Address Sanitizer (ASan) detects this at runtime.
+ 
+int a[5];
+ 
+a[5] = 1;   // UB — one past end
+ 
+a[-1] = 1;  // UB — negative index
+ 
+a[4] = 1;   // OK — last valid index
+ 
+⚠ Enable ASan during development: compile with -fsanitize=address -g. It catches OOB with zero false positives at ~2x runtime overhead.
+ 
+## 9.2 Signed Integer Overflow in Index
+ 
+If an array index is computed via signed arithmetic that overflows, the entire expression is UB. The compiler is permitted to assume overflow never happens and eliminate bounds checks.
+ 
+int i = INT_MAX;
+ 
+a[i + 1];   // UB — signed overflow before indexing
+ 
+✓ Use size_t or ptrdiff_t for indices. They are unsigned (size_t) or defined-overflow (ptrdiff_t) and do not trigger signed-overflow UB.
+ 
+## 9.3 Dangling Pointer to Local Array
+ 
+int* dangerous() {
+ 
+    int a[5] = {1,2,3,4,5};
+ 
+    return a;   // UB — a is destroyed when function returns
+ 
+}
+ 
+// Safe alternatives:
+ 
+std::array<int,5> safe_return() { return {1,2,3,4,5}; } // value copy
+ 
+std::vector<int>  safe_heap()   { return {1,2,3,4,5}; } // heap
+ 
+## 9.4 Strict Aliasing Violation
+ 
+Accessing memory through a pointer of a different type (other than char*) violates strict aliasing rules and is UB. Common with type-punning via casts.
+ 
+float f = 3.14f;
+ 
+int* p = reinterpret_cast<int*>(&f);
+ 
+p;  // UB — strict aliasing violation
+ 
+// Safe type-punning: use memcpy or std::bit_cast (C++20)
+ 
+int bits;
+ 
+std::memcpy(&bits, &f, sizeof(bits));  // defined behaviour
+ 
+// or
+ 
+int bits = std::bit_cast<int>(f);      // C++20, constexpr-friendly
+ 
+# 10. Advanced Topics
+ 
+## 10.1 Flexible Array Members (C99 / GCC Extension)
+ 
+A struct can end with a zero-size array as a flexible array member. This allows variable-size structs allocated on the heap. This is C99, not standard C++, but supported by GCC and Clang.
+ 
+struct Packet {
+ 
+    uint32_t length;
+ 
+    uint8_t  data[];  // C99 flexible array member
+ 
+};
+ 
+Packet* p = (Packet*)malloc(sizeof(Packet) + 128);
+ 
+⚠ Flexible array members are NOT standard C++. Prefer std::vector<uint8_t> as a trailing member, or allocate a raw byte buffer manually.
+ 
+## 10.2 Multidimensional Arrays vs Array-of-Pointers
+ 
+There are two distinct ways to model a 2D grid. They have profoundly different memory layouts and performance characteristics.
+ 
+| Aspect | int a[R][C] | int a (array of pointers) |
+| --- | --- | --- |
+| Memory layout | Single contiguous block | R separate heap allocations |
+| Cache performance | Excellent (locality) | Poor (pointer chasing) |
+| Sizeof | sizeof(T)*R*C | sizeof(T*)*R only |
+| Passing to functions | Requires known C: f(int a[][C]) | Simple: f(int a) |
+| Initialization | Aggregate: {{…},{…}} | Loop of new[] |
+| Flexibility | Fixed at compile time | Each row can differ in size |
+ 
+## 10.3 std::mdspan — Multi-dimensional Views (C++23)
+ 
+std::mdspan provides a zero-overhead multi-dimensional view over a flat array. It supports compile-time and runtime extents and custom layouts (row-major, column-major, strided).
+ 
+#include <mdspan>
+ 
+std::vector<int> data(3 * 4, 0);
+ 
+auto m = std::mdspan(data.data(),
+ 
+    std::extents<std::size_t, 3, 4>{});  // 3x4 view
+ 
+m[1, 2] = 42;  // C++23 multi-dimensional subscript operator
+ 
+// Column-major layout
+ 
+using col_major = std::layout_left;
+ 
+auto cm = std::mdspan<int, std::dextents<std::size_t,2>, col_major>
+ 
+    (data.data(), 3, 4);
+ 
+## 10.4 Three-Way Comparison for std::array (C++20)
+ 
+std::array supports <=> (spaceship operator) in C++20. Comparisons are lexicographic and constexpr.
+ 
+std::array<int,3> a = {1,2,3};
+ 
+std::array<int,3> b = {1,2,4};
+ 
+auto r = a <=> b;  // std::strong_ordering::less
+ 
+a < b;             // true
+ 
+## 10.5 Structured Bindings With Arrays (C++17)
+ 
+C++17 structured bindings work on C-style arrays and std::array. The number of bindings must exactly match the array size.
+ 
+int a[3] = {10, 20, 30};
+ 
+auto [x, y, z] = a;  // x=10, y=20, z=30 (copies)
+ 
+std::array<int,2> b = {5, 6};
+ 
+auto& [first, second] = b;  // reference — modifying first modifies b[0]
